@@ -2,9 +2,10 @@
 
 import { useState, useEffect } from 'react'
 import { Calendar, TrendingUp, ShoppingBag, Award, Loader2, ChevronDown, Download } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth-context'
 import { formatPrice } from '@/lib/utils'
+import type { Order } from '@/lib/types'
 
 interface DaySales {
     date: string
@@ -19,7 +20,7 @@ interface TopItem {
 }
 
 export default function ReportsPage() {
-    const { shop } = useAuth()
+    const { shop, loading: authLoading } = useAuth()
     const [range, setRange] = useState<'7' | '30' | '90'>('7')
     const [loading, setLoading] = useState(true)
     const [dailySales, setDailySales] = useState<DaySales[]>([])
@@ -27,31 +28,29 @@ export default function ReportsPage() {
     const [summary, setSummary] = useState({ totalRevenue: 0, totalOrders: 0, avgOrder: 0, completedOrders: 0 })
 
     useEffect(() => {
+        if (!authLoading && !shop?.id) {
+            setLoading(false)
+            return
+        }
         if (shop?.id) fetchReport()
-    }, [shop?.id, range])
+    }, [shop?.id, authLoading, range])
 
-    const fetchReport = async () => {
+    async function fetchReport() {
         if (!shop?.id) return
         setLoading(true)
 
         const days = Number(range)
-        const since = new Date()
-        since.setDate(since.getDate() - days)
-        const sinceISO = since.toISOString()
+        const relevantStatuses = new Set(['completed', 'ready', 'preparing'])
 
-        // Fetch completed orders in range
-        const { data: orders } = await supabase
-            .from('orders')
-            .select(`
-                id, total, created_at, status,
-                items:order_items(quantity, price, menu_item:menu_items(name))
-            `)
-            .eq('shop_id', shop.id)
-            .in('status', ['completed', 'ready', 'preparing'])
-            .gte('created_at', sinceISO)
-            .order('created_at', { ascending: true })
+        let orders: Order[] = []
+        try {
+            const allOrders = await api.get(`/api/orders/shop/${shop.id}/history?days=${days}`) as Order[]
+            orders = allOrders.filter((o) => relevantStatuses.has(o.status))
+        } catch (e) {
+            console.error('Fetch report error:', e)
+        }
 
-        if (!orders || orders.length === 0) {
+        if (orders.length === 0) {
             setDailySales([])
             setTopItems([])
             setSummary({ totalRevenue: 0, totalOrders: 0, avgOrder: 0, completedOrders: 0 })
@@ -62,9 +61,9 @@ export default function ReportsPage() {
         // Calculate daily sales
         const dayMap: Record<string, DaySales> = {}
         let totalRevenue = 0
-        let totalOrders = orders.length
+        const totalOrders = orders.length
 
-        orders.forEach((order) => {
+        orders.forEach((order: Order) => {
             const dateStr = new Date(order.created_at).toLocaleDateString('th-TH', { day: '2-digit', month: '2-digit' })
             if (!dayMap[dateStr]) {
                 dayMap[dateStr] = { date: dateStr, total: 0, count: 0 }
@@ -79,9 +78,8 @@ export default function ReportsPage() {
 
         // Top selling items
         const itemMap: Record<string, TopItem> = {}
-        orders.forEach((order) => {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            ; (order.items as any[])?.forEach((item) => {
+        orders.forEach((order: Order) => {
+            order.items?.forEach((item) => {
                 const name = item.menu_item?.name || 'ไม่ทราบ'
                 if (!itemMap[name]) {
                     itemMap[name] = { name, quantity: 0, revenue: 0 }
@@ -101,7 +99,7 @@ export default function ReportsPage() {
             totalRevenue,
             totalOrders,
             avgOrder: totalOrders > 0 ? totalRevenue / totalOrders : 0,
-            completedOrders: orders.filter((o) => o.status === 'completed').length,
+            completedOrders: orders.filter((o: Order) => o.status === 'completed').length,
         })
 
         setLoading(false)

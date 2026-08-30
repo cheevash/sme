@@ -6,6 +6,7 @@ export interface Shop {
     image_url?: string
     cover_image_url?: string
     is_open: boolean
+    is_suspended?: boolean
     avg_prep_time: number
     phone?: string
     line_id?: string

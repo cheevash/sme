@@ -2,11 +2,70 @@
 
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
-import { LayoutDashboard, UtensilsCrossed, ClipboardList, Users, QrCode, Settings, BarChart3, LogOut, Loader2, Globe, Crown, CreditCard, Menu, X, ChefHat, Tag } from 'lucide-react'
+import { LayoutDashboard, UtensilsCrossed, ClipboardList, Users, QrCode, Settings, BarChart3, LogOut, Loader2, Globe, Crown, CreditCard, Menu, X, ChefHat, Tag, Store, Building2, LayoutGrid } from 'lucide-react'
 import { AuthProvider, useAuth } from '@/lib/auth-context'
-import { supabase } from '@/lib/supabase'
 import { toast } from 'sonner'
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+
+function CreateShopOnboarding() {
+    const { createShop, signOut } = useAuth()
+    const router = useRouter()
+    const [name, setName] = useState('')
+    const [submitting, setSubmitting] = useState(false)
+
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault()
+        if (!name.trim()) {
+            toast.error('กรุณาใส่ชื่อร้าน')
+            return
+        }
+        setSubmitting(true)
+        try {
+            await createShop({ name: name.trim() })
+            toast.success('สร้างร้านค้าสำเร็จ! 🎉')
+        } catch (err: any) {
+            toast.error('สร้างร้านค้าไม่สำเร็จ: ' + (err?.message || 'เกิดข้อผิดพลาด'))
+        } finally {
+            setSubmitting(false)
+        }
+    }
+
+    return (
+        <div className="min-h-screen bg-surface-50 flex items-center justify-center px-4">
+            <div className="w-full max-w-sm bg-white rounded-3xl shadow-card p-6 space-y-5">
+                <div className="text-center">
+                    <div className="w-14 h-14 bg-primary-100 rounded-2xl flex items-center justify-center mx-auto mb-3">
+                        <Store className="w-7 h-7 text-primary-600" />
+                    </div>
+                    <h2 className="text-lg font-bold text-surface-900">บัญชีนี้ยังไม่มีร้านค้า</h2>
+                    <p className="text-sm text-surface-500 mt-1">สร้างร้านค้าของคุณเพื่อเริ่มใช้งาน</p>
+                </div>
+                <form onSubmit={handleSubmit} className="space-y-3">
+                    <input
+                        type="text"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder="ชื่อร้านค้า"
+                        className="w-full px-4 py-3 bg-surface-50 border border-surface-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-500 transition-all"
+                    />
+                    <button
+                        type="submit"
+                        disabled={submitting}
+                        className="w-full bg-gradient-to-r from-primary-500 to-primary-600 text-white font-semibold py-3 rounded-xl hover:from-primary-600 hover:to-primary-700 transition-all disabled:opacity-60"
+                    >
+                        {submitting ? 'กำลังสร้าง...' : 'สร้างร้านค้า'}
+                    </button>
+                </form>
+                <button
+                    onClick={async () => { await signOut(); router.push('/') }}
+                    className="w-full text-center text-sm text-surface-400 hover:text-red-500"
+                >
+                    ออกจากระบบ
+                </button>
+            </div>
+        </div>
+    )
+}
 
 const navItems = [
     { href: '/dashboard', icon: LayoutDashboard, label: 'แดชบอร์ด' },
@@ -15,18 +74,20 @@ const navItems = [
     { href: '/kitchen', icon: ChefHat, label: 'ครัว' },
     { href: '/queue', icon: Users, label: 'คิว' },
     { href: '/qrcode', icon: QrCode, label: 'QR Code' },
+    { href: '/tables', icon: LayoutGrid, label: 'โต๊ะ' },
     { href: '/promotions', icon: Tag, label: 'โปรโมชั่น' },
     { href: '/reports', icon: BarChart3, label: 'รายงาน' },
     { href: '/subscription', icon: Crown, label: 'แพ็กเกจ' },
     { href: '/website', icon: Globe, label: 'เว็บไซต์', adminOnly: true },
     { href: '/admin-payments', icon: CreditCard, label: 'ชำระเงิน', adminOnly: true },
+    { href: '/admin-tenants', icon: Building2, label: 'จัดการ SaaS', adminOnly: true },
     { href: '/settings', icon: Settings, label: 'ตั้งค่า' },
 ]
 
 function AdminContent({ children }: { children: React.ReactNode }) {
     const pathname = usePathname()
     const router = useRouter()
-    const { user, shop, loading, signOut } = useAuth()
+    const { user, shop, loading, shopLoading, signOut } = useAuth()
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
 
     const isAuthPage = pathname === '/login' || pathname === '/register' || pathname === '/forgot-password'
@@ -42,59 +103,67 @@ function AdminContent({ children }: { children: React.ReactNode }) {
         }
     }, [user, loading, router, isAuthPage])
 
-    // Real-time order notifications
+    // Real-time order notifications via SignalR
+    const hubRef = useRef<import('@microsoft/signalr').HubConnection | null>(null)
+
     useEffect(() => {
         if (!shop?.id) return
+        const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null
+        if (!token) return
 
-        const channel = supabase
-            .channel(`global-orders-${shop.id}`)
-            .on(
-                'postgres_changes',
-                {
-                    event: 'INSERT',
-                    schema: 'public',
-                    table: 'orders',
-                    filter: `shop_id=eq.${shop.id}`,
-                },
-                (payload) => {
-                    // Play sound
-                    try {
-                        const ctx = new AudioContext()
-                        const osc = ctx.createOscillator()
-                        const gain = ctx.createGain()
-                        osc.connect(gain)
-                        gain.connect(ctx.destination)
-                        osc.frequency.setValueAtTime(880, ctx.currentTime)
-                        osc.frequency.setValueAtTime(660, ctx.currentTime + 0.15)
-                        gain.gain.setValueAtTime(0.35, ctx.currentTime)
-                        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5)
-                        osc.start()
-                        osc.stop(ctx.currentTime + 0.5)
-                    } catch { /* browser may block */ }
+        let connection: import('@microsoft/signalr').HubConnection
 
-                    // Show notification
-                    toast.success(`มีออเดอร์ใหม่! #${payload.new.queue_number}`, {
-                        description: `โต๊ะ: ${payload.new.table_number || 'ไม่ระบุ'} | ฿${payload.new.total}`,
-                        duration: 5000,
-                        action: {
-                            label: 'ดูออเดอร์',
-                            onClick: () => router.push(`/orders?id=${payload.new.id}`)
-                        }
-                    })
-                }
-            )
-            .subscribe((status) => {
-                if (status === 'CHANNEL_ERROR') {
-                    console.warn('Realtime channel error, will retry...')
-                }
+        const startHub = async () => {
+            const { HubConnectionBuilder, LogLevel } = await import('@microsoft/signalr')
+            connection = new HubConnectionBuilder()
+                .withUrl(`http://localhost:5214/hubs/order?access_token=${token}`)
+                .withAutomaticReconnect()
+                .configureLogging(LogLevel.Warning)
+                .build()
+
+            connection.on('ReceiveOrder', (order) => {
+                // Play sound
+                try {
+                    const ctx = new AudioContext()
+                    const osc = ctx.createOscillator()
+                    const gain = ctx.createGain()
+                    osc.connect(gain)
+                    gain.connect(ctx.destination)
+                    osc.frequency.setValueAtTime(880, ctx.currentTime)
+                    osc.frequency.setValueAtTime(660, ctx.currentTime + 0.15)
+                    gain.gain.setValueAtTime(0.35, ctx.currentTime)
+                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5)
+                    osc.start()
+                    osc.stop(ctx.currentTime + 0.5)
+                } catch { /* browser may block */ }
+
+                toast.success(`มีออเดอร์ใหม่! #${order.queue_number}`, {
+                    description: `โต๊ะ: ${order.table_number || 'ไม่ระบุ'} | ฿${order.total}`,
+                    duration: 5000,
+                    action: {
+                        label: 'ดูออเดอร์',
+                        onClick: () => router.push(`/orders`)
+                    }
+                })
             })
 
+            try {
+                await connection.start()
+                await connection.invoke('JoinShopGroup', shop.id)
+                hubRef.current = connection
+            } catch (e) {
+                console.warn('SignalR connection failed:', e)
+            }
+        }
+
+        startHub()
+
         return () => {
-            try { supabase.removeChannel(channel) } catch { /* AbortError during HMR */ }
+            connection?.stop().catch(() => {})
         }
     }, [shop?.id, router])
 
-    const visibleNavItems = navItems.filter(item => !item.adminOnly || user?.user_metadata?.role === 'admin')
+    const visibleNavItems = navItems.filter(item => !item.adminOnly || user?.role?.toLowerCase() === 'admin')
 
     const sidebarContent = useMemo(() => (
         <div className="flex flex-col h-full">
@@ -164,6 +233,21 @@ function AdminContent({ children }: { children: React.ReactNode }) {
 
     if (!user) {
         return null
+    }
+
+    if (shopLoading) {
+        return (
+            <div className="min-h-screen bg-surface-50 flex items-center justify-center">
+                <div className="text-center">
+                    <Loader2 className="w-8 h-8 text-primary-500 animate-spin mx-auto mb-3" />
+                    <p className="text-surface-500 text-sm">กำลังโหลดข้อมูลร้าน...</p>
+                </div>
+            </div>
+        )
+    }
+
+    if (!shop) {
+        return <CreateShopOnboarding />
     }
 
     return (

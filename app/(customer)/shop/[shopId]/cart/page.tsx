@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft, Minus, Plus, Trash2, MessageSquare, ChevronRight, Loader2, Tag, Check } from 'lucide-react'
 import { useCartStore } from '@/lib/cart-store'
-import { supabase } from '@/lib/supabase'
+import { api } from '@/lib/api'
 import { formatPrice } from '@/lib/utils'
 import { toast } from 'sonner'
 
@@ -16,11 +16,11 @@ interface PageProps {
 export default function CartPage({ params }: PageProps) {
     const { shopId } = use(params)
     const router = useRouter()
-    const { items, updateQuantity, updateNote, removeItem, clearCart, getTotal, getItemCount } = useCartStore()
+    const { items, tableNumber: scannedTable, updateQuantity, updateNote, removeItem, clearCart, getTotal, getItemCount } = useCartStore()
 
     const [customerName, setCustomerName] = useState('')
     const [customerNote, setCustomerNote] = useState('')
-    const [tableNumber, setTableNumber] = useState('')
+    const [tableNumber, setTableNumber] = useState(scannedTable || '')
     const [loading, setLoading] = useState(false)
     const [promoCode, setPromoCode] = useState('')
     const [promoApplied, setPromoApplied] = useState<{ code: string; discount: number } | null>(null)
@@ -30,15 +30,14 @@ export default function CartPage({ params }: PageProps) {
         if (!promoCode.trim()) return
         setPromoLoading(true)
 
-        const { data, error } = await supabase
-            .from('promotions')
-            .select('*')
-            .eq('shop_id', shopId)
-            .eq('code', promoCode.trim().toUpperCase())
-            .eq('is_active', true)
-            .maybeSingle()
+        let data: any = null
+        try {
+            data = await api.get(`/api/public/shops/${shopId}/promotions/${encodeURIComponent(promoCode.trim().toUpperCase())}`)
+        } catch {
+            data = null
+        }
 
-        if (error || !data) {
+        if (!data) {
             toast.error('ไม่พบรหัสส่วนลดนี้')
             setPromoLoading(false)
             return
@@ -81,49 +80,13 @@ export default function CartPage({ params }: PageProps) {
         setLoading(true)
 
         try {
-            // Get next queue number
-            const { data: lastOrder } = await supabase
-                .from('orders')
-                .select('queue_number')
-                .eq('shop_id', shopId)
-                .order('queue_number', { ascending: false })
-                .limit(1)
-                .limit(1)
-                .maybeSingle()
-
-            const queueNumber = lastOrder ? lastOrder.queue_number + 1 : 1
-
-            // Create order
             const finalTotal = promoApplied ? getTotal() - promoApplied.discount : getTotal()
-            const { data: orderData, error: orderError } = await supabase
-                .from('orders')
-                .insert({
-                    shop_id: shopId,
-                    queue_number: queueNumber,
-                    table_number: tableNumber.trim() || null,
-                    customer_name: customerName.trim() || null,
-                    customer_note: customerNote.trim() || null,
-                    status: 'pending',
-                    total: finalTotal,
-                    discount_amount: promoApplied?.discount || 0,
-                    promo_code: promoApplied?.code || null,
-                })
-                .select()
-                .single()
 
-            if (orderError || !orderData) {
-                toast.error('สั่งอาหารไม่สำเร็จ: ' + (orderError?.message || 'ลองใหม่'))
-                setLoading(false)
-                return
-            }
-
-            // Create order items
             const orderItems = items.map((item) => {
                 const addonText = item.selectedAddons?.map(a => `${a.group_name}: ${a.item_name}`).join(', ') || ''
                 const noteText = [item.note, addonText].filter(Boolean).join(' | ')
                 const addonExtra = item.selectedAddons?.reduce((sum, a) => sum + a.extra_price, 0) || 0
                 return {
-                    order_id: orderData.id,
                     menu_item_id: item.menuItem.id,
                     quantity: item.quantity,
                     price: Number(item.menuItem.price) + addonExtra,
@@ -131,26 +94,22 @@ export default function CartPage({ params }: PageProps) {
                 }
             })
 
-            const { error: itemsError } = await supabase
-                .from('order_items')
-                .insert(orderItems)
-
-            if (itemsError) {
-                toast.error('บันทึกรายการไม่สำเร็จ: ' + itemsError.message)
-                setLoading(false)
-                return
-            }
-
-            // Increment promo usage
-            if (promoApplied) {
-                await supabase.rpc('increment_promo_usage', { promo_code: promoApplied.code, promo_shop_id: shopId }).catch(() => {})
-            }
+            const orderData = await api.post('/api/orders', {
+                shop_id: shopId,
+                table_number: tableNumber.trim() || null,
+                customer_name: customerName.trim() || null,
+                customer_note: customerNote.trim() || null,
+                total: finalTotal,
+                discount_amount: promoApplied?.discount || 0,
+                promo_code: promoApplied?.code || null,
+                order_items: orderItems,
+            }) as { id: string; queue_number: number }
 
             clearCart()
             toast.success('สั่งอาหารสำเร็จ! 🎉')
-            router.push(`/shop/${shopId}/order/${orderData.id}?queue=${queueNumber}`)
-        } catch {
-            toast.error('เกิดข้อผิดพลาด กรุณาลองใหม่')
+            router.push(`/shop/${shopId}/order/${orderData.id}?queue=${orderData.queue_number}`)
+        } catch (err: any) {
+            toast.error('สั่งอาหารไม่สำเร็จ: ' + (err?.message || 'เกิดข้อผิดพลาด กรุณาลองใหม่'))
         } finally {
             setLoading(false)
         }
@@ -289,13 +248,19 @@ export default function CartPage({ params }: PageProps) {
                         <MessageSquare className="w-4 h-4 text-primary-500" />
                         ข้อมูลเพิ่มเติม
                     </h3>
-                    <input
-                        type="text"
-                        value={tableNumber}
-                        onChange={(e) => setTableNumber(e.target.value)}
-                        placeholder="หมายเลขโต๊ะ (ไม่จำเป็น)"
-                        className="w-full px-4 py-2.5 bg-surface-50 border border-surface-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-500 transition-all"
-                    />
+                    {scannedTable ? (
+                        <div className="w-full px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-sm text-emerald-700 font-medium">
+                            📍 โต๊ะ {scannedTable}
+                        </div>
+                    ) : (
+                        <input
+                            type="text"
+                            value={tableNumber}
+                            onChange={(e) => setTableNumber(e.target.value)}
+                            placeholder="หมายเลขโต๊ะ (ไม่จำเป็น)"
+                            className="w-full px-4 py-2.5 bg-surface-50 border border-surface-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-500 transition-all"
+                        />
+                    )}
                     <input
                         type="text"
                         value={customerName}

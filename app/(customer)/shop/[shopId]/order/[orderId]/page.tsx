@@ -3,7 +3,7 @@
 import { useState, useEffect, use } from 'react'
 import Link from 'next/link'
 import { Clock, CheckCircle, ChefHat, PartyPopper, ArrowLeft, Timer, Utensils, Loader2 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { api } from '@/lib/api'
 import { Order } from '@/lib/types'
 import { getStatusLabel } from '@/lib/utils'
 
@@ -25,36 +25,20 @@ export default function OrderStatusPage({ params }: PageProps) {
     useEffect(() => {
         fetchOrder()
 
-        // Realtime subscription for order status updates
-        const channel = supabase
-            .channel(`order-${orderId}`)
-            .on(
-                'postgres_changes',
-                {
-                    event: 'UPDATE',
-                    schema: 'public',
-                    table: 'orders',
-                    filter: `id=eq.${orderId}`,
-                },
-                (payload) => {
-                    setOrder((prev) => prev ? { ...prev, ...payload.new } as Order : null)
-                }
-            )
-            .subscribe()
-
-        return () => { try { supabase.removeChannel(channel) } catch { /* HMR */ } }
+        // Poll for order status updates (no public realtime channel for customers)
+        const interval = setInterval(fetchOrder, 5000)
+        return () => clearInterval(interval)
     }, [orderId])
 
     const fetchOrder = async () => {
-        const { data } = await supabase
-            .from('orders')
-            .select(`*, items:order_items(*, menu_item:menu_items(*))`)
-            .eq('id', orderId)
-            .eq('id', orderId)
-            .maybeSingle()
-
-        if (data) setOrder(data as Order)
-        setLoading(false)
+        try {
+            const data = await api.get(`/api/orders/${orderId}`) as Order
+            setOrder(data)
+        } catch {
+            setOrder((prev) => prev ?? null)
+        } finally {
+            setLoading(false)
+        }
     }
 
     const getStatusIndex = (status: string) => {

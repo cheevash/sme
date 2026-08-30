@@ -2,45 +2,41 @@
 
 import { useState, useEffect } from 'react'
 import { Users, Clock, Timer, Loader2 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/lib/auth-context'
 import { Order } from '@/lib/types'
 import { formatPrice, formatTime, getStatusLabel, getStatusColor } from '@/lib/utils'
 import { toast } from 'sonner'
 
 export default function QueuePage() {
-    const { shop } = useAuth()
+    const { shop, loading: authLoading } = useAuth()
     const [orders, setOrders] = useState<Order[]>([])
     const [loading, setLoading] = useState(true)
     const avgPrepTime = shop?.avg_prep_time || 15
 
     useEffect(() => {
+        if (!authLoading && !shop?.id) {
+            setLoading(false)
+            return
+        }
         if (!shop?.id) return
         fetchOrders()
 
-        const channel = supabase
-            .channel(`queue-${shop.id}`)
-            .on(
-                'postgres_changes',
-                { event: '*', schema: 'public', table: 'orders', filter: `shop_id=eq.${shop.id}` },
-                () => fetchOrders()
-            )
-            .subscribe()
-
-        return () => { try { supabase.removeChannel(channel) } catch { /* HMR */ } }
-    }, [shop?.id])
+        // Realtime is handled globally in layout.tsx which will toast and we can refresh
+    }, [shop?.id, authLoading])
 
     const fetchOrders = async () => {
         if (!shop?.id) return
-        const { data } = await supabase
-            .from('orders')
-            .select(`*, items:order_items(*, menu_item:menu_items(*))`)
-            .eq('shop_id', shop.id)
-            .in('status', ['pending', 'preparing', 'ready'])
-            .order('queue_number')
-
-        if (data) setOrders(data as Order[])
-        setLoading(false)
+        try {
+            const { api } = await import('@/lib/api')
+            const freshOrders = await api.get(`/api/orders/shop/${shop.id}`) as Order[]
+            // filter for pending, preparing, ready
+            const activeOrders = freshOrders.filter(o => ['pending', 'preparing', 'ready'].includes(o.status))
+            setOrders(activeOrders)
+        } catch (error) {
+            console.error(error)
+        } finally {
+            setLoading(false)
+        }
     }
 
     const activeOrders = orders.filter((o) => o.status !== 'completed' && o.status !== 'cancelled')
@@ -51,20 +47,18 @@ export default function QueuePage() {
     }
 
     const skipQueue = async (orderId: string) => {
-        const { error } = await supabase
-            .from('orders')
-            .update({ status: 'cancelled', updated_at: new Date().toISOString() })
-            .eq('id', orderId)
+        try {
+            const { api } = await import('@/lib/api')
+            await api.put(`/api/orders/${orderId}/status`, { status: 'cancelled' })
 
-        if (error) {
+            setOrders(orders.map((o) =>
+                o.id === orderId ? { ...o, status: 'cancelled' as const } : o
+            ))
+            toast('ข้ามคิวแล้ว')
+        } catch (error) {
+            console.error(error)
             toast.error('ข้ามคิวไม่สำเร็จ')
-            return
         }
-
-        setOrders(orders.map((o) =>
-            o.id === orderId ? { ...o, status: 'cancelled' as const } : o
-        ))
-        toast('ข้ามคิวแล้ว')
     }
 
     if (loading) {

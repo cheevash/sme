@@ -2,7 +2,6 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { ShoppingBag, Clock, TrendingUp, CheckCircle2, AlertCircle, ChefHat, Loader2 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/lib/auth-context'
 import { Order } from '@/lib/types'
 import { formatPrice, formatTime, getStatusLabel, getStatusColor } from '@/lib/utils'
@@ -11,32 +10,25 @@ import { getCache, setCache } from '@/lib/cache'
 type DashboardCache = { orders: Order[]; revenue: number; completed: number }
 
 export default function DashboardPage() {
-    const { shop } = useAuth()
+    const { shop, loading: authLoading } = useAuth()
     const [orders, setOrders] = useState<Order[]>([])
     const [loading, setLoading] = useState(true)
     const [todayRevenue, setTodayRevenue] = useState(0)
     const [completedToday, setCompletedToday] = useState(0)
 
     useEffect(() => {
+        // If auth is done loading and there's no shop, stop spinning
+        if (!authLoading && !shop?.id) {
+            setLoading(false)
+            return
+        }
         if (!shop?.id) return
         fetchData()
-
-        const channel = supabase
-            .channel(`dashboard-${shop.id}`)
-            .on(
-                'postgres_changes',
-                { event: '*', schema: 'public', table: 'orders', filter: `shop_id=eq.${shop.id}` },
-                () => fetchData()
-            )
-            .subscribe()
-
-        return () => { try { supabase.removeChannel(channel) } catch { /* HMR */ } }
-    }, [shop?.id])
+    }, [shop?.id, authLoading])
 
     const fetchData = useCallback(async () => {
         if (!shop) return
 
-        // Show cached data immediately — no spinner on repeat visits
         const cacheKey = `dashboard-${shop.id}`
         const cached = getCache<DashboardCache>(cacheKey)
         if (cached) {
@@ -46,39 +38,28 @@ export default function DashboardPage() {
             setLoading(false)
         }
 
-        const todayStart = new Date()
-        todayStart.setHours(0, 0, 0, 0)
+        try {
+            // API returns today's orders
+            const { api } = await import('@/lib/api')
+            const data = await api.get(`/api/orders/shop/${shop.id}`)
 
-        // Run both queries in parallel
-        const [ordersResult, todayResult] = await Promise.all([
-            supabase
-                .from('orders')
-                .select('*, items:order_items(*, menu_item:menu_items(*))')
-                .eq('shop_id', shop.id)
-                .order('created_at', { ascending: false })
-                .limit(10),
-            supabase
-                .from('orders')
-                .select('total, status')
-                .eq('shop_id', shop.id)
-                .gte('created_at', todayStart.toISOString()),
-        ])
+            const freshOrders = (data as Order[]) ?? []
+            let freshRevenue = 0
+            let freshCompleted = 0
 
-        const freshOrders = (ordersResult.data as Order[]) ?? []
-        let freshRevenue = 0
-        let freshCompleted = 0
-
-        if (todayResult.data) {
-            const completed = todayResult.data.filter(o => o.status === 'completed')
+            const completed = freshOrders.filter(o => o.status === 'completed')
             freshCompleted = completed.length
             freshRevenue = completed.reduce((sum, o) => sum + Number(o.total), 0)
-        }
 
-        setOrders(freshOrders)
-        setTodayRevenue(freshRevenue)
-        setCompletedToday(freshCompleted)
-        setCache(cacheKey, { orders: freshOrders, revenue: freshRevenue, completed: freshCompleted })
-        setLoading(false)
+            setOrders(freshOrders)
+            setTodayRevenue(freshRevenue)
+            setCompletedToday(freshCompleted)
+            setCache(cacheKey, { orders: freshOrders, revenue: freshRevenue, completed: freshCompleted })
+        } catch (error) {
+            console.error('Failed to fetch dashboard data:', error)
+        } finally {
+            setLoading(false)
+        }
     }, [shop])
 
     const pendingOrders = orders.filter((o) => o.status === 'pending')

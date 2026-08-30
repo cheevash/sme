@@ -2,7 +2,6 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Clock, ChefHat, CheckCircle, XCircle, Bell, ClipboardList, Loader2, Printer, History } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/lib/auth-context'
 import { Order } from '@/lib/types'
 import { formatPrice, formatTime, getStatusLabel, getStatusColor } from '@/lib/utils'
@@ -20,7 +19,7 @@ const statusTabs = [
 
 
 export default function OrdersPage() {
-    const { shop } = useAuth()
+    const { shop, loading: authLoading } = useAuth()
     const [orders, setOrders] = useState<Order[]>([])
     const [activeTab, setActiveTab] = useState('all')
     const [loading, setLoading] = useState(true)
@@ -42,17 +41,9 @@ export default function OrdersPage() {
             }
         }
 
-        const { data } = await supabase
-            .from('orders')
-            .select('*, items:order_items(*, menu_item:menu_items(*))')
-            .eq('shop_id', shop.id)
-            .order('created_at', { ascending: false })
-            .limit(50)
-
-        if (data) {
-            const freshOrders = data as Order[]
-
-            // Sound notification handled globally in layout.tsx
+        try {
+            const { api } = await import('@/lib/api')
+            const freshOrders = await api.get(`/api/orders/shop/${shop.id}`) as Order[]
 
             // Update known pending IDs
             knownPendingIds.current = new Set(
@@ -62,25 +53,24 @@ export default function OrdersPage() {
 
             setOrders(freshOrders)
             setCache(cacheKey, freshOrders)
+        } catch (error) {
+            console.error('Failed to fetch orders:', error)
+        } finally {
+            setLoading(false)
         }
-        setLoading(false)
     }, [shop?.id])
 
     useEffect(() => {
+        if (!authLoading && !shop?.id) {
+            setLoading(false)
+            return
+        }
         if (!shop?.id) return
         fetchOrders(true)
 
-        const channel = supabase
-            .channel(`orders-${shop.id}`)
-            .on(
-                'postgres_changes',
-                { event: '*', schema: 'public', table: 'orders', filter: `shop_id=eq.${shop.id}` },
-                () => fetchOrders(false)
-            )
-            .subscribe()
-
-        return () => { try { supabase.removeChannel(channel) } catch { /* HMR */ } }
-    }, [shop?.id, fetchOrders])
+        // Realtime is handled globally in layout.tsx which will toast and we can refresh
+        // For a full production app, we could listen to a global event emitted by layout
+    }, [shop?.id, authLoading, fetchOrders])
 
     const filteredOrders = orders.filter((o) => {
         if (activeTab === 'all') return o.status !== 'completed' && o.status !== 'cancelled'
@@ -89,27 +79,25 @@ export default function OrdersPage() {
     })
 
     const updateStatus = async (orderId: string, newStatus: Order['status']) => {
-        const { error } = await supabase
-            .from('orders')
-            .update({ status: newStatus, updated_at: new Date().toISOString() })
-            .eq('id', orderId)
+        try {
+            const { api } = await import('@/lib/api')
+            await api.put(`/api/orders/${orderId}/status`, { status: newStatus })
 
-        if (error) {
+            setOrders(orders.map((o) =>
+                o.id === orderId ? { ...o, status: newStatus, updated_at: new Date().toISOString() } : o
+            ))
+
+            const labels: Record<string, string> = {
+                preparing: '🍳 เริ่มทำอาหารแล้ว',
+                ready: '✅ อาหารพร้อมเสิร์ฟ!',
+                completed: '🎉 เสร็จสิ้น',
+                cancelled: '❌ ยกเลิกออเดอร์แล้ว',
+            }
+            toast.success(labels[newStatus] || 'อัปเดตสถานะแล้ว')
+        } catch (error) {
+            console.error(error)
             toast.error('อัปเดตสถานะไม่สำเร็จ')
-            return
         }
-
-        setOrders(orders.map((o) =>
-            o.id === orderId ? { ...o, status: newStatus, updated_at: new Date().toISOString() } : o
-        ))
-
-        const labels: Record<string, string> = {
-            preparing: '🍳 เริ่มทำอาหารแล้ว',
-            ready: '✅ อาหารพร้อมเสิร์ฟ!',
-            completed: '🎉 เสร็จสิ้น',
-            cancelled: '❌ ยกเลิกออเดอร์แล้ว',
-        }
-        toast.success(labels[newStatus] || 'อัปเดตสถานะแล้ว')
     }
 
     const handlePrint = (order: Order) => {

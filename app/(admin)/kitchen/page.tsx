@@ -2,60 +2,61 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { ChefHat, CheckCircle, Clock, Loader2 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/lib/auth-context'
 import { Order } from '@/lib/types'
 import { formatTime } from '@/lib/utils'
 import { toast } from 'sonner'
 
 export default function KitchenPage() {
-    const { shop } = useAuth()
+    const { shop, loading: authLoading } = useAuth()
     const [orders, setOrders] = useState<Order[]>([])
     const [loading, setLoading] = useState(true)
 
     const fetchOrders = useCallback(async () => {
         if (!shop?.id) return
-        const { data } = await supabase
-            .from('orders')
-            .select('*, items:order_items(*, menu_item:menu_items(*))')
-            .eq('shop_id', shop.id)
-            .in('status', ['pending', 'preparing'])
-            .order('created_at', { ascending: true })
 
-        if (data) setOrders(data as Order[])
-        setLoading(false)
+        try {
+            const { api } = await import('@/lib/api')
+            const freshOrders = await api.get(`/api/orders/shop/${shop.id}`) as Order[]
+            // filter for pending or preparing
+            const activeOrders = freshOrders.filter(o => o.status === 'pending' || o.status === 'preparing')
+            // sort by created_at ascending
+            activeOrders.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+            setOrders(activeOrders)
+        } catch (error) {
+            console.error(error)
+        } finally {
+            setLoading(false)
+        }
     }, [shop?.id])
 
     useEffect(() => {
+        if (!authLoading && !shop?.id) {
+            setLoading(false)
+            return
+        }
         if (!shop?.id) return
         fetchOrders()
 
-        const channel = supabase
-            .channel(`kitchen-${shop.id}`)
-            .on('postgres_changes',
-                { event: '*', schema: 'public', table: 'orders', filter: `shop_id=eq.${shop.id}` },
-                () => fetchOrders()
-            )
-            .subscribe()
-
-        return () => { try { supabase.removeChannel(channel) } catch { /* HMR */ } }
-    }, [shop?.id, fetchOrders])
+        // Realtime is handled globally in layout.tsx which will toast and we can refresh
+    }, [shop?.id, authLoading, fetchOrders])
 
     const updateStatus = async (orderId: string, newStatus: Order['status']) => {
-        const { error } = await supabase
-            .from('orders')
-            .update({ status: newStatus, updated_at: new Date().toISOString() })
-            .eq('id', orderId)
+        try {
+            const { api } = await import('@/lib/api')
+            await api.put(`/api/orders/${orderId}/status`, { status: newStatus })
 
-        if (error) { toast.error('อัปเดตสถานะไม่สำเร็จ'); return }
+            setOrders((prev) => prev.filter((o) => {
+                if (o.id !== orderId) return true
+                return newStatus === 'preparing' // keep in list if preparing, remove if ready
+            }).map((o) => o.id === orderId ? { ...o, status: newStatus } : o))
 
-        setOrders((prev) => prev.filter((o) => {
-            if (o.id !== orderId) return true
-            return newStatus === 'preparing' // keep in list if preparing, remove if ready
-        }).map((o) => o.id === orderId ? { ...o, status: newStatus } : o))
-
-        if (newStatus === 'ready') toast.success('✅ อาหารพร้อมเสิร์ฟ!')
-        if (newStatus === 'preparing') toast.success('🍳 เริ่มทำอาหารแล้ว')
+            if (newStatus === 'ready') toast.success('✅ อาหารพร้อมเสิร์ฟ!')
+            if (newStatus === 'preparing') toast.success('🍳 เริ่มทำอาหารแล้ว')
+        } catch (error) {
+            console.error(error)
+            toast.error('อัปเดตสถานะไม่สำเร็จ')
+        }
     }
 
     const pending = orders.filter((o) => o.status === 'pending')

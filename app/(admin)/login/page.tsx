@@ -5,7 +5,8 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { UtensilsCrossed, Mail, Lock, ArrowRight, Eye, EyeOff } from 'lucide-react'
 import { toast } from 'sonner'
-import { supabase } from '@/lib/supabase'
+import { api } from '@/lib/api'
+import { useAuth } from '@/lib/auth-context'
 
 export default function LoginPage() {
     const router = useRouter()
@@ -13,6 +14,8 @@ export default function LoginPage() {
     const [password, setPassword] = useState('')
     const [showPassword, setShowPassword] = useState(false)
     const [loading, setLoading] = useState(false)
+
+    const { signIn } = useAuth()
 
     const handleLogin = async (e: React.FormEvent) => {
         e.preventDefault()
@@ -24,24 +27,17 @@ export default function LoginPage() {
         setLoading(true)
 
         try {
-            const { error } = await supabase.auth.signInWithPassword({
+            const authData = await api.post('/api/auth/login', {
                 email,
                 password,
             })
 
-            if (error) {
-                toast.error(error.message === 'Invalid login credentials'
-                    ? 'อีเมลหรือรหัสผ่านไม่ถูกต้อง'
-                    : error.message
-                )
-                setLoading(false)
-                return
-            }
+            signIn(authData.token, { id: authData.user_id, email, role: authData.role })
 
             toast.success('เข้าสู่ระบบสำเร็จ!')
             router.push('/dashboard')
-        } catch {
-            toast.error('เกิดข้อผิดพลาด กรุณาลองใหม่')
+        } catch (error: any) {
+            toast.error(error.message || 'เกิดข้อผิดพลาด กรุณาลองใหม่')
         } finally {
             setLoading(false)
         }

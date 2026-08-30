@@ -10,7 +10,7 @@ export default function QRCodePage() {
     const { shop } = useAuth()
     const shopId = shop?.id || ''
     const shopName = shop?.name || 'ร้านค้า'
-    const [shopUrl] = useState(`${typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'}/shop/${shopId}`)
+    const shopUrl = `${typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'}/shop/${shopId}`
     const [copied, setCopied] = useState(false)
     const qrRef = useRef<HTMLDivElement>(null)
 

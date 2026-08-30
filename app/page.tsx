@@ -6,7 +6,7 @@ import {
   UtensilsCrossed, QrCode, ClipboardList, Timer, ArrowRight, ChefHat, Smartphone,
   Star, Check, Crown, Zap, Shield
 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { api } from '@/lib/api'
 
 // ========== Default content (fallback if DB is empty) ==========
 const defaultHero = {
@@ -150,10 +150,11 @@ export default function Home() {
 
   const loadLandingContent = async () => {
     try {
-      const { data } = await supabase.from('landing_content').select('*')
-      if (!data || data.length === 0) return
+      const raw = await api.get('/api/public/landing-content') as { id: string; content: string }[]
+      if (!raw || raw.length === 0) return
 
-      data.forEach((item: { id: string; content: Record<string, unknown> }) => {
+      raw.forEach((row) => {
+        const item = { id: row.id, content: JSON.parse(row.content) as Record<string, unknown> }
         if (item.id === 'hero') setHero({ ...defaultHero, ...item.content })
         if (item.id === 'pricing') {
           const plans = item.content.plans as typeof defaultPricingPlans | undefined
@@ -183,11 +184,7 @@ export default function Home() {
 
   const loadReviews = async () => {
     try {
-      const { data } = await supabase
-        .from('reviews')
-        .select('*')
-        .eq('is_visible', true)
-        .order('sort_order')
+      const data = await api.get('/api/public/reviews') as typeof reviews
       if (data && data.length > 0) setReviews(data)
     } catch {
       // Use defaults

@@ -8,7 +8,7 @@ import {
     Zap, Crown, Shield, QrCode, UtensilsCrossed, ClipboardList, Timer, Smartphone, ChefHat,
     HelpCircle, MapPin, Phone, Mail, Facebook
 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth-context'
 import { toast } from 'sonner'
 
@@ -159,9 +159,10 @@ export default function WebsitePage() {
     const loadAll = async () => {
         try {
             // Load landing_content
-            const { data: contentData } = await supabase.from('landing_content').select('*')
+            const contentData = await api.get('/api/public/landing-content') as { id: string; content: string }[]
             if (contentData) {
-                contentData.forEach((item: { id: string; content: Record<string, unknown> }) => {
+                contentData.forEach((raw) => {
+                    const item = { id: raw.id, content: JSON.parse(raw.content) as Record<string, unknown> }
                     if (item.id === 'hero') {
                         const c = item.content as Record<string, string>
                         setHeroTitle(c.title || heroTitle)
@@ -198,11 +199,8 @@ export default function WebsitePage() {
                 })
             }
 
-            // Load reviews
-            const { data: reviewData } = await supabase
-                .from('reviews')
-                .select('*')
-                .order('sort_order')
+            // Load reviews (admin view: includes hidden reviews too)
+            const reviewData = await api.get('/api/admin-site/reviews') as Review[]
             if (reviewData && reviewData.length > 0) setReviews(reviewData)
         } catch {
             // use defaults
@@ -213,14 +211,12 @@ export default function WebsitePage() {
     // ========== Save handlers ==========
     const saveSection = async (id: string, content: object, successMsg: string) => {
         setSaving(true)
-        const { error } = await supabase.from('landing_content').upsert({
-            id,
-            section: id,
-            content,
-            updated_at: new Date().toISOString(),
-        })
-        if (error) toast.error('บันทึกไม่สำเร็จ: ' + error.message)
-        else toast.success(successMsg)
+        try {
+            await api.put('/api/admin-site/landing-content', { id, section: id, content })
+            toast.success(successMsg)
+        } catch (e: any) {
+            toast.error('บันทึกไม่สำเร็จ: ' + (e?.message || 'เกิดข้อผิดพลาด'))
+        }
         setSaving(false)
     }
 
@@ -239,8 +235,8 @@ export default function WebsitePage() {
     const saveReviews = async () => {
         setSaving(true)
         try {
-            if (deletedReviewIds.length > 0) {
-                await supabase.from('reviews').delete().in('id', deletedReviewIds)
+            for (const id of deletedReviewIds) {
+                await api.delete(`/api/admin-site/reviews/${id}`)
             }
             for (const review of reviews) {
                 const data = {
@@ -253,15 +249,15 @@ export default function WebsitePage() {
                     sort_order: review.sort_order,
                 }
                 if (review.isNew || !review.id) {
-                    await supabase.from('reviews').insert(data)
+                    await api.post('/api/admin-site/reviews', data)
                 } else {
-                    await supabase.from('reviews').update(data).eq('id', review.id)
+                    await api.put(`/api/admin-site/reviews/${review.id}`, data)
                 }
             }
             setDeletedReviewIds([])
             toast.success('บันทึกรีวิวสำเร็จ ✅')
-            const { data } = await supabase.from('reviews').select('*').order('sort_order')
-            if (data) setReviews(data)
+            const data = await api.get('/api/admin-site/reviews') as Review[]
+            setReviews(data)
         } catch (err) {
             toast.error('บันทึกไม่สำเร็จ')
         }

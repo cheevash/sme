@@ -2,14 +2,14 @@
 
 import { useState, useEffect, useRef } from 'react'
 import { Plus, Search, Edit2, Trash2, ToggleLeft, ToggleRight, X, ChevronDown, Loader2, ImagePlus, Package } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/lib/auth-context'
-import { MenuItem, Category, AddonGroup, AddonItem } from '@/lib/types'
+import { api } from '@/lib/api'
+import { MenuItem, Category, AddonGroup } from '@/lib/types'
 import { formatPrice } from '@/lib/utils'
 import { toast } from 'sonner'
 
 export default function MenuPage() {
-    const { shop } = useAuth()
+    const { shop, loading: authLoading } = useAuth()
     const [items, setItems] = useState<MenuItem[]>([])
     const [categories, setCategories] = useState<Category[]>([])
     const [addonGroups, setAddonGroups] = useState<AddonGroup[]>([])
@@ -24,9 +24,7 @@ export default function MenuPage() {
     const [formDesc, setFormDesc] = useState('')
     const [formPrice, setFormPrice] = useState('')
     const [formCategory, setFormCategory] = useState('')
-    const [formImage, setFormImage] = useState<File | null>(null)
     const [formImagePreview, setFormImagePreview] = useState<string | null>(null)
-    const [formSelectedAddonGroups, setFormSelectedAddonGroups] = useState<string[]>([])
     const [saving, setSaving] = useState(false)
     const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -44,23 +42,31 @@ export default function MenuPage() {
     const [addonItems, setAddonItems] = useState<{ name: string; extra_price: string; id?: string }[]>([])
 
     useEffect(() => {
+        if (!authLoading && !shop?.id) {
+            setLoading(false)
+            return
+        }
         if (!shop?.id) return
         fetchData()
-    }, [shop?.id])
+    }, [shop?.id, authLoading])
 
     const fetchData = async () => {
         if (!shop?.id) return
-
-        const [catsRes, itemsRes, groupsRes] = await Promise.all([
-            supabase.from('categories').select('*').eq('shop_id', shop.id).order('sort_order'),
-            supabase.from('menu_items').select('*').eq('shop_id', shop.id).order('sort_order'),
-            supabase.from('addon_groups').select('*, items:addon_items(*)').eq('shop_id', shop.id),
-        ])
-
-        if (catsRes.data) setCategories(catsRes.data as Category[])
-        if (itemsRes.data) setItems(itemsRes.data as MenuItem[])
-        if (groupsRes.data) setAddonGroups(groupsRes.data as AddonGroup[])
-        setLoading(false)
+        try {
+            const [cats, menuItems, groups] = await Promise.all([
+                api.get(`/api/menu/categories/${shop.id}`),
+                api.get(`/api/menu/items/${shop.id}`),
+                api.get(`/api/menu/addon-groups/${shop.id}`),
+            ])
+            setCategories((cats as Category[]) ?? [])
+            setItems((menuItems as MenuItem[]) ?? [])
+            setAddonGroups((groups as AddonGroup[]) ?? [])
+        } catch (e) {
+            console.error('fetchData error:', e)
+            toast.error('โหลดข้อมูลไม่สำเร็จ')
+        } finally {
+            setLoading(false)
+        }
     }
 
     const filteredItems = items.filter((item) => {
@@ -70,47 +76,33 @@ export default function MenuPage() {
     })
 
     const toggleAvailable = async (id: string, current: boolean) => {
-        const { error } = await supabase
-            .from('menu_items')
-            .update({ is_available: !current })
-            .eq('id', id)
-
-        if (error) {
+        try {
+            await api.patch(`/api/menu/items/${id}/available`, { is_available: !current })
+            setItems(items.map((i) => (i.id === id ? { ...i, is_available: !current } : i)))
+            toast.success('อัปเดตสถานะเมนูแล้ว')
+        } catch {
             toast.error('อัปเดตไม่สำเร็จ')
-            return
         }
-
-        setItems(items.map((i) => (i.id === id ? { ...i, is_available: !current } : i)))
-        toast.success('อัปเดตสถานะเมนูแล้ว')
     }
 
     const deleteItem = async (id: string) => {
         if (!confirm('ต้องการลบเมนูนี้?')) return
-        const { error } = await supabase.from('menu_items').delete().eq('id', id)
-        if (error) {
+        try {
+            await api.delete(`/api/menu/items/${id}`)
+            setItems(items.filter((i) => i.id !== id))
+            toast.success('ลบเมนูแล้ว')
+        } catch {
             toast.error('ลบไม่สำเร็จ')
-            return
         }
-        setItems(items.filter((i) => i.id !== id))
-        toast.success('ลบเมนูแล้ว')
     }
 
-    const openEditModal = async (item: MenuItem) => {
+    const openEditModal = (item: MenuItem) => {
         setEditItem(item)
         setFormName(item.name)
         setFormDesc(item.description || '')
         setFormPrice(String(item.price))
-        setFormCategory(item.category_id)
-        setFormImage(null)
+        setFormCategory(item.category_id || '')
         setFormImagePreview(item.image_url || null)
-
-        // Load linked addon groups for this item
-        const { data } = await supabase
-            .from('menu_item_addon_groups')
-            .select('addon_group_id')
-            .eq('menu_item_id', item.id)
-
-        setFormSelectedAddonGroups(data?.map((d) => d.addon_group_id) || [])
         setShowAddModal(true)
     }
 
@@ -120,39 +112,18 @@ export default function MenuPage() {
         setFormDesc('')
         setFormPrice('')
         setFormCategory(categories[0]?.id || '')
-        setFormImage(null)
         setFormImagePreview(null)
-        setFormSelectedAddonGroups([])
         setShowAddModal(true)
     }
 
     const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0]
         if (!file) return
-        if (file.size > 2 * 1024 * 1024) {
-            toast.error('ไฟล์ใหญ่เกิน 2MB')
-            return
-        }
-        setFormImage(file)
-        setFormImagePreview(URL.createObjectURL(file))
-    }
-
-    const uploadImage = async (file: File): Promise<string | null> => {
-        if (!shop) return null
-        const ext = file.name.split('.').pop()
-        const fileName = `${shop.id}/${Date.now()}.${ext}`
-
-        const { error } = await supabase.storage
-            .from('menu-images')
-            .upload(fileName, file, { upsert: true })
-
-        if (error) {
-            console.error('Upload error:', error)
-            return null
-        }
-
-        const { data: urlData } = supabase.storage.from('menu-images').getPublicUrl(fileName)
-        return urlData.publicUrl
+        if (file.size > 2 * 1024 * 1024) { toast.error('ไฟล์ใหญ่เกิน 2MB'); return }
+        // Convert to base64 for preview (image upload to be implemented separately)
+        const reader = new FileReader()
+        reader.onload = () => setFormImagePreview(reader.result as string)
+        reader.readAsDataURL(file)
     }
 
     const handleSave = async () => {
@@ -160,81 +131,34 @@ export default function MenuPage() {
             toast.error('กรุณากรอกชื่อและราคา')
             return
         }
-
         setSaving(true)
-
-        let imageUrl = editItem?.image_url || null
-
-        if (formImage) {
-            const url = await uploadImage(formImage)
-            if (url) imageUrl = url
-            else toast.error('อัปโหลดรูปไม่สำเร็จ แต่จะบันทึกข้อมูลอื่น')
-        }
-
-        let menuItemId: string
-
-        if (editItem) {
-            const { error } = await supabase
-                .from('menu_items')
-                .update({
-                    name: formName.trim(),
-                    description: formDesc.trim(),
-                    price: Number(formPrice),
-                    category_id: formCategory || null,
-                    image_url: imageUrl,
-                })
-                .eq('id', editItem.id)
-
-            if (error) {
-                toast.error('แก้ไขไม่สำเร็จ: ' + error.message)
-                setSaving(false)
-                return
+        try {
+            const payload = {
+                shop_id: shop.id,
+                category_id: formCategory || null,
+                name: formName.trim(),
+                description: formDesc.trim(),
+                price: Number(formPrice),
+                image_url: editItem?.image_url || null,
+                is_available: true,
+                sort_order: editItem?.sort_order ?? items.length,
             }
 
-            menuItemId = editItem.id
-            setItems(items.map((i) =>
-                i.id === editItem.id
-                    ? { ...i, name: formName.trim(), description: formDesc.trim(), price: Number(formPrice), category_id: formCategory, image_url: imageUrl || undefined }
-                    : i
-            ))
-            toast.success('แก้ไขเมนูสำเร็จ')
-        } else {
-            const { data, error } = await supabase
-                .from('menu_items')
-                .insert({
-                    shop_id: shop.id,
-                    category_id: formCategory || null,
-                    name: formName.trim(),
-                    description: formDesc.trim(),
-                    price: Number(formPrice),
-                    image_url: imageUrl,
-                    is_available: true,
-                    sort_order: items.length,
-                })
-                .select()
-                .single()
-
-            if (error) {
-                toast.error('เพิ่มไม่สำเร็จ: ' + error.message)
-                setSaving(false)
-                return
+            if (editItem) {
+                const updated = await api.put(`/api/menu/items/${editItem.id}`, payload) as MenuItem
+                setItems(items.map((i) => i.id === editItem.id ? { ...i, ...updated } : i))
+                toast.success('แก้ไขเมนูสำเร็จ')
+            } else {
+                const created = await api.post('/api/menu/items', payload) as MenuItem
+                setItems([...items, created])
+                toast.success('เพิ่มเมนูสำเร็จ')
             }
-
-            menuItemId = data.id
-            setItems([...items, data as MenuItem])
-            toast.success('เพิ่มเมนูสำเร็จ')
+            setShowAddModal(false)
+        } catch (e: unknown) {
+            toast.error('บันทึกไม่สำเร็จ: ' + (e instanceof Error ? e.message : ''))
+        } finally {
+            setSaving(false)
         }
-
-        // Update addon group links
-        await supabase.from('menu_item_addon_groups').delete().eq('menu_item_id', menuItemId)
-        if (formSelectedAddonGroups.length > 0) {
-            await supabase.from('menu_item_addon_groups').insert(
-                formSelectedAddonGroups.map((gid) => ({ menu_item_id: menuItemId, addon_group_id: gid }))
-            )
-        }
-
-        setShowAddModal(false)
-        setSaving(false)
     }
 
     // === Category management ===
@@ -251,36 +175,34 @@ export default function MenuPage() {
     }
 
     const handleSaveCategory = async () => {
-        if (!categoryFormName.trim() || !shop) {
-            toast.error('กรุณาใส่ชื่อหมวดหมู่')
-            return
-        }
-
-        if (editCategory) {
-            const { error } = await supabase
-                .from('categories')
-                .update({ name: categoryFormName.trim() })
-                .eq('id', editCategory.id)
-
-            if (error) { toast.error('แก้ไขไม่สำเร็จ'); return }
-            setCategories(categories.map((c) => c.id === editCategory.id ? { ...c, name: categoryFormName.trim() } : c))
-            toast.success('แก้ไขหมวดหมู่สำเร็จ')
-        } else {
-            const { data, error } = await supabase.from('categories').insert({ shop_id: shop.id, name: categoryFormName.trim(), sort_order: categories.length }).select().single()
-            if (error) { toast.error('เพิ่มไม่สำเร็จ'); return }
-            setCategories([...categories, data as Category])
-            toast.success('เพิ่มหมวดหมู่สำเร็จ')
-        }
-        setShowCategoryModal(false)
+        if (!categoryFormName.trim() || !shop) { toast.error('กรุณาใส่ชื่อหมวดหมู่'); return }
+        try {
+            if (editCategory) {
+                const updated = await api.put(`/api/menu/categories/${editCategory.id}`, {
+                    ...editCategory, name: categoryFormName.trim()
+                }) as Category
+                setCategories(categories.map((c) => c.id === editCategory.id ? updated : c))
+                toast.success('แก้ไขหมวดหมู่สำเร็จ')
+            } else {
+                const created = await api.post('/api/menu/categories', {
+                    shop_id: shop.id, name: categoryFormName.trim(), sort_order: categories.length
+                }) as Category
+                setCategories([...categories, created])
+                toast.success('เพิ่มหมวดหมู่สำเร็จ')
+            }
+            setShowCategoryModal(false)
+        } catch { toast.error('บันทึกไม่สำเร็จ') }
     }
 
     const deleteCategory = async (id: string) => {
         if (!confirm('ต้องการลบหมวดหมู่นี้?')) return
-        await supabase.from('categories').delete().eq('id', id)
-        setCategories(categories.filter((c) => c.id !== id))
-        if (activeCategory === id) setActiveCategory('all')
-        toast.success('ลบหมวดหมู่แล้ว')
-        setShowCategoryModal(false)
+        try {
+            await api.delete(`/api/menu/categories/${id}`)
+            setCategories(categories.filter((c) => c.id !== id))
+            if (activeCategory === id) setActiveCategory('all')
+            toast.success('ลบหมวดหมู่แล้ว')
+            setShowCategoryModal(false)
+        } catch { toast.error('ลบไม่สำเร็จ') }
     }
 
     // === Addon group management ===
@@ -305,59 +227,39 @@ export default function MenuPage() {
     }
 
     const handleSaveAddonGroup = async () => {
-        if (!addonGroupName.trim() || !shop) {
-            toast.error('กรุณาใส่ชื่อกลุ่มตัวเลือก')
-            return
-        }
-
+        if (!addonGroupName.trim() || !shop) { toast.error('กรุณาใส่ชื่อกลุ่มตัวเลือก'); return }
         const validItems = addonItems.filter((i) => i.name.trim())
-        if (validItems.length === 0) {
-            toast.error('กรุณาเพิ่มตัวเลือกอย่างน้อย 1 รายการ')
-            return
+        if (validItems.length === 0) { toast.error('กรุณาเพิ่มตัวเลือกอย่างน้อย 1 รายการ'); return }
+
+        const payload = {
+            shop_id: shop.id,
+            name: addonGroupName.trim(),
+            is_required: addonGroupRequired,
+            max_select: Number(addonGroupMaxSelect) || 1,
+            items: validItems.map((i) => ({ name: i.name.trim(), extra_price: Number(i.extra_price) || 0 }))
         }
 
-        if (editAddonGroup) {
-            // Update group
-            await supabase.from('addon_groups').update({
-                name: addonGroupName.trim(),
-                is_required: addonGroupRequired,
-                max_select: Number(addonGroupMaxSelect) || 1,
-            }).eq('id', editAddonGroup.id)
-
-            // Delete old items, re-insert new
-            await supabase.from('addon_items').delete().eq('group_id', editAddonGroup.id)
-            await supabase.from('addon_items').insert(
-                validItems.map((i) => ({ group_id: editAddonGroup.id, name: i.name.trim(), extra_price: Number(i.extra_price) || 0 }))
-            )
-
-            toast.success('แก้ไขกลุ่มตัวเลือกสำเร็จ')
-        } else {
-            const { data, error } = await supabase.from('addon_groups').insert({
-                shop_id: shop.id,
-                name: addonGroupName.trim(),
-                is_required: addonGroupRequired,
-                max_select: Number(addonGroupMaxSelect) || 1,
-            }).select().single()
-
-            if (error) { toast.error('เพิ่มไม่สำเร็จ: ' + error.message); return }
-
-            await supabase.from('addon_items').insert(
-                validItems.map((i) => ({ group_id: data.id, name: i.name.trim(), extra_price: Number(i.extra_price) || 0 }))
-            )
-
-            toast.success('เพิ่มกลุ่มตัวเลือกสำเร็จ')
-        }
-
-        setShowAddonModal(false)
-        fetchData()
+        try {
+            if (editAddonGroup) {
+                await api.put(`/api/menu/addon-groups/${editAddonGroup.id}`, payload)
+                toast.success('แก้ไขกลุ่มตัวเลือกสำเร็จ')
+            } else {
+                await api.post('/api/menu/addon-groups', payload)
+                toast.success('เพิ่มกลุ่มตัวเลือกสำเร็จ')
+            }
+            setShowAddonModal(false)
+            fetchData()
+        } catch { toast.error('บันทึกไม่สำเร็จ') }
     }
 
     const deleteAddonGroup = async (id: string) => {
         if (!confirm('ต้องการลบกลุ่มตัวเลือกนี้?')) return
-        await supabase.from('addon_groups').delete().eq('id', id)
-        setAddonGroups(addonGroups.filter((g) => g.id !== id))
-        toast.success('ลบกลุ่มตัวเลือกแล้ว')
-        setShowAddonModal(false)
+        try {
+            await api.delete(`/api/menu/addon-groups/${id}`)
+            setAddonGroups(addonGroups.filter((g) => g.id !== id))
+            toast.success('ลบกลุ่มตัวเลือกแล้ว')
+            setShowAddonModal(false)
+        } catch { toast.error('ลบไม่สำเร็จ') }
     }
 
     if (loading) {
@@ -536,37 +438,6 @@ export default function MenuPage() {
                                     </div>
                                 </div>
                             </div>
-
-                            {/* Addon group selection */}
-                            {addonGroups.length > 0 && (
-                                <div>
-                                    <label className="text-sm font-medium text-surface-600 mb-1.5 block">กลุ่มตัวเลือก (Addon)</label>
-                                    <div className="space-y-2">
-                                        {addonGroups.map((group) => (
-                                            <label key={group.id} className="flex items-center gap-3 px-3 py-2.5 bg-surface-50 rounded-xl cursor-pointer hover:bg-surface-100 transition-colors">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={formSelectedAddonGroups.includes(group.id)}
-                                                    onChange={(e) => {
-                                                        if (e.target.checked) {
-                                                            setFormSelectedAddonGroups([...formSelectedAddonGroups, group.id])
-                                                        } else {
-                                                            setFormSelectedAddonGroups(formSelectedAddonGroups.filter((id) => id !== group.id))
-                                                        }
-                                                    }}
-                                                    className="w-4 h-4 text-primary-500 rounded"
-                                                />
-                                                <div className="flex-1">
-                                                    <span className="text-sm font-medium text-surface-700">{group.name}</span>
-                                                    <span className="text-xs text-surface-400 ml-2">
-                                                        ({group.items?.map((i) => i.name).join(', ')})
-                                                    </span>
-                                                </div>
-                                            </label>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
 
                             <button onClick={handleSave} disabled={saving}
                                 className="w-full bg-gradient-to-r from-primary-500 to-primary-600 text-white font-semibold py-3.5 rounded-xl hover:from-primary-600 hover:to-primary-700 transition-all duration-300 shadow-lg shadow-primary-500/25 disabled:opacity-60 flex items-center justify-center gap-2">

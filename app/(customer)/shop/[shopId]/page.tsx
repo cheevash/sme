@@ -4,7 +4,7 @@ import { useState, useEffect, use } from 'react'
 import Link from 'next/link'
 import { ShoppingBag, Plus, Minus, Search, Loader2, StoreIcon, X, Check, Clock } from 'lucide-react'
 import { useCartStore } from '@/lib/cart-store'
-import { supabase } from '@/lib/supabase'
+import { api } from '@/lib/api'
 import { Shop, Category, MenuItem, AddonGroup, SelectedAddon } from '@/lib/types'
 import { formatPrice } from '@/lib/utils'
 
@@ -34,29 +34,19 @@ export default function ShopMenuPage({ params }: PageProps) {
     }, [shopId])
 
     const fetchShopData = async () => {
-        const { data: shopData, error: shopError } = await supabase
-            .from('shops')
-            .select('*')
-            .eq('id', shopId)
-            .eq('id', shopId)
-            .maybeSingle()
-
-        if (shopError || !shopData) {
+        try {
+            const data = await api.get(`/api/public/shops/${shopId}`) as Shop & {
+                categories: Category[]
+                menu_items: MenuItem[]
+            }
+            setShop(data)
+            setCategories(data.categories || [])
+            setMenuItems(data.menu_items || [])
+        } catch {
             setNotFound(true)
+        } finally {
             setLoading(false)
-            return
         }
-
-        setShop(shopData as Shop)
-
-        const [catsRes, itemsRes] = await Promise.all([
-            supabase.from('categories').select('*').eq('shop_id', shopId).order('sort_order'),
-            supabase.from('menu_items').select('*').eq('shop_id', shopId).eq('is_available', true).order('sort_order'),
-        ])
-
-        if (catsRes.data) setCategories(catsRes.data as Category[])
-        if (itemsRes.data) setMenuItems(itemsRes.data as MenuItem[])
-        setLoading(false)
     }
 
     const filteredItems = menuItems.filter((item) => {
@@ -69,36 +59,22 @@ export default function ShopMenuPage({ params }: PageProps) {
         return cartItems.filter((i) => i.menuItem.id === menuItemId).reduce((sum, i) => sum + i.quantity, 0)
     }
 
-    const handleAddItem = async (item: MenuItem) => {
-        // Check if item has addon groups
-        const { data: links } = await supabase
-            .from('menu_item_addon_groups')
-            .select('addon_group_id')
-            .eq('menu_item_id', item.id)
-
-        if (links && links.length > 0) {
-            // Fetch addon groups with items
-            const groupIds = links.map((l) => l.addon_group_id)
-            const { data: groups } = await supabase
-                .from('addon_groups')
-                .select('*, items:addon_items(*)')
-                .in('id', groupIds)
-
-            if (groups && groups.length > 0) {
-                setAddonGroups(groups as AddonGroup[])
-                setAddonModalItem(item)
-                // Pre-select first item for required groups
-                const defaults: Record<string, string[]> = {}
-                groups.forEach((g) => {
-                    if (g.is_required && g.items && g.items.length > 0) {
-                        defaults[g.id] = [g.items[0].id]
-                    } else {
-                        defaults[g.id] = []
-                    }
-                })
-                setAddonSelections(defaults)
-                return
-            }
+    const handleAddItem = (item: MenuItem) => {
+        const groups = item.addon_groups
+        if (groups && groups.length > 0) {
+            setAddonGroups(groups)
+            setAddonModalItem(item)
+            // Pre-select first item for required groups
+            const defaults: Record<string, string[]> = {}
+            groups.forEach((g) => {
+                if (g.is_required && g.items && g.items.length > 0) {
+                    defaults[g.id] = [g.items[0].id]
+                } else {
+                    defaults[g.id] = []
+                }
+            })
+            setAddonSelections(defaults)
+            return
         }
 
         // No addons, add directly
@@ -170,6 +146,21 @@ export default function ShopMenuPage({ params }: PageProps) {
                     <StoreIcon className="w-16 h-16 text-surface-300 mx-auto mb-4" />
                     <h1 className="text-2xl font-bold text-surface-900 mb-2">ไม่พบร้านค้า</h1>
                     <p className="text-surface-500">ร้านค้านี้อาจถูกลบหรือลิงก์ไม่ถูกต้อง</p>
+                    <Link href="/" className="inline-block mt-6 text-primary-600 font-medium hover:underline">
+                        กลับหน้าแรก
+                    </Link>
+                </div>
+            </div>
+        )
+    }
+
+    if (shop.is_suspended) {
+        return (
+            <div className="min-h-screen bg-surface-50 flex items-center justify-center px-4">
+                <div className="text-center">
+                    <StoreIcon className="w-16 h-16 text-surface-300 mx-auto mb-4" />
+                    <h1 className="text-2xl font-bold text-surface-900 mb-2">ร้านค้าถูกระงับการใช้งาน</h1>
+                    <p className="text-surface-500">ร้านนี้ถูกระงับการใช้งานชั่วคราว กรุณาติดต่อร้านค้าโดยตรง</p>
                     <Link href="/" className="inline-block mt-6 text-primary-600 font-medium hover:underline">
                         กลับหน้าแรก
                     </Link>

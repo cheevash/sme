@@ -1,0 +1,6 @@
+@SmeOrder.Api_HostAddress = http://localhost:5214
+
+GET {{SmeOrder.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

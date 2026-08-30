@@ -2,14 +2,14 @@
 
 import { useState, useEffect } from 'react'
 import { Plus, Trash2, ToggleLeft, ToggleRight, Loader2, Tag, Percent, X } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth-context'
 import { Promotion } from '@/lib/types'
 import { formatPrice } from '@/lib/utils'
 import { toast } from 'sonner'
 
 export default function PromotionsPage() {
-    const { shop } = useAuth()
+    const { shop, loading: authLoading } = useAuth()
     const [promos, setPromos] = useState<Promotion[]>([])
     const [loading, setLoading] = useState(true)
     const [showModal, setShowModal] = useState(false)
@@ -26,19 +26,23 @@ export default function PromotionsPage() {
     const [formExpiresAt, setFormExpiresAt] = useState('')
 
     useEffect(() => {
+        if (!authLoading && !shop?.id) {
+            setLoading(false)
+            return
+        }
         if (shop?.id) fetchPromos()
-    }, [shop?.id])
+    }, [shop?.id, authLoading])
 
-    const fetchPromos = async () => {
+    async function fetchPromos() {
         if (!shop?.id) return
-        const { data } = await supabase
-            .from('promotions')
-            .select('*')
-            .eq('shop_id', shop.id)
-            .order('created_at', { ascending: false })
-
-        if (data) setPromos(data as Promotion[])
-        setLoading(false)
+        try {
+            const data = await api.get(`/api/promotions/shop/${shop.id}`) as Promotion[]
+            setPromos(data)
+        } catch (e) {
+            console.error('Fetch promotions error:', e)
+        } finally {
+            setLoading(false)
+        }
     }
 
     const handleSave = async () => {
@@ -60,18 +64,17 @@ export default function PromotionsPage() {
             expires_at: formExpiresAt || null,
         }
 
-        const { error } = await supabase.from('promotions').insert(payload)
-        if (error) {
-            toast.error('สร้างโปรโมชั่นไม่สำเร็จ: ' + error.message)
+        try {
+            await api.post('/api/promotions', payload)
+            toast.success('สร้างโปรโมชั่นแล้ว!')
+            setShowModal(false)
+            resetForm()
+            fetchPromos()
+        } catch (e: any) {
+            toast.error('สร้างโปรโมชั่นไม่สำเร็จ: ' + (e?.message || 'เกิดข้อผิดพลาด'))
+        } finally {
             setSaving(false)
-            return
         }
-
-        toast.success('สร้างโปรโมชั่นแล้ว!')
-        setShowModal(false)
-        resetForm()
-        fetchPromos()
-        setSaving(false)
     }
 
     const resetForm = () => {
@@ -86,21 +89,23 @@ export default function PromotionsPage() {
     }
 
     const toggleActive = async (id: string, current: boolean) => {
-        const { error } = await supabase
-            .from('promotions')
-            .update({ is_active: !current })
-            .eq('id', id)
-
-        if (error) { toast.error('อัปเดตไม่สำเร็จ'); return }
-        setPromos(promos.map((p) => p.id === id ? { ...p, is_active: !current } : p))
+        try {
+            await api.patch(`/api/promotions/${id}/active`, { is_active: !current })
+            setPromos(promos.map((p) => p.id === id ? { ...p, is_active: !current } : p))
+        } catch {
+            toast.error('อัปเดตไม่สำเร็จ')
+        }
     }
 
     const deletePromo = async (id: string) => {
         if (!confirm('ต้องการลบโปรโมชั่นนี้?')) return
-        const { error } = await supabase.from('promotions').delete().eq('id', id)
-        if (error) { toast.error('ลบไม่สำเร็จ'); return }
-        setPromos(promos.filter((p) => p.id !== id))
-        toast.success('ลบโปรโมชั่นแล้ว')
+        try {
+            await api.delete(`/api/promotions/${id}`)
+            setPromos(promos.filter((p) => p.id !== id))
+            toast.success('ลบโปรโมชั่นแล้ว')
+        } catch {
+            toast.error('ลบไม่สำเร็จ')
+        }
     }
 
     if (loading) {

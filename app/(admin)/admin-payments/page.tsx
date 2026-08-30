@@ -6,7 +6,7 @@ import {
     CreditCard, Loader2, CheckCircle, XCircle, Clock, Eye,
     ChevronDown, Store, ArrowRight, X, ImageIcon
 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth-context'
 import { toast } from 'sonner'
 import type { PaymentProof } from '@/lib/types'
@@ -14,7 +14,7 @@ import type { PaymentProof } from '@/lib/types'
 type FilterStatus = 'all' | 'pending' | 'approved' | 'rejected'
 
 interface PaymentWithShop extends PaymentProof {
-    shops?: { name: string; id: string } | null
+    shop_name?: string | null
 }
 
 export default function AdminPaymentsPage() {
@@ -40,61 +40,19 @@ export default function AdminPaymentsPage() {
 
     const loadPayments = async () => {
         setLoading(true)
-        let query = supabase
-            .from('payment_proofs')
-            .select('*, shops(name, id)')
-            .order('created_at', { ascending: false })
-
-        if (filter !== 'all') {
-            query = query.eq('status', filter)
+        try {
+            const data = await api.get(`/api/admin-site/payments?status=${filter}`) as PaymentWithShop[]
+            setPayments(data || [])
+        } catch (e) {
+            console.error('Load payments error:', e)
         }
-
-        const { data } = await query
-        setPayments((data as PaymentWithShop[]) || [])
         setLoading(false)
     }
 
     const handleApprove = async (payment: PaymentWithShop) => {
         setProcessingId(payment.id)
         try {
-            // Update payment proof
-            const { error: proofError } = await supabase.from('payment_proofs').update({
-                status: 'approved',
-                reviewed_at: new Date().toISOString(),
-            }).eq('id', payment.id)
-            if (proofError) throw proofError
-
-            // Update/create subscription — set active + expiry
-            const cycle = payment.billing_cycle
-            const now = new Date()
-            const expiresAt = new Date(now)
-            if (cycle === 'yearly') {
-                expiresAt.setFullYear(expiresAt.getFullYear() + 1)
-            } else {
-                expiresAt.setMonth(expiresAt.getMonth() + 1)
-            }
-
-            if (payment.subscription_id) {
-                const { error: subError } = await supabase.from('subscriptions').update({
-                    status: 'active',
-                    plan: payment.plan,
-                    started_at: now.toISOString(),
-                    expires_at: expiresAt.toISOString(),
-                    billing_cycle: cycle,
-                }).eq('id', payment.subscription_id)
-                if (subError) throw subError
-            } else {
-                const { error: subError } = await supabase.from('subscriptions').insert({
-                    shop_id: payment.shop_id,
-                    plan: payment.plan,
-                    status: 'active',
-                    started_at: now.toISOString(),
-                    expires_at: expiresAt.toISOString(),
-                    billing_cycle: cycle,
-                })
-                if (subError) throw subError
-            }
-
+            await api.put(`/api/admin-site/payments/${payment.id}/approve`, {})
             toast.success('อนุมัติการชำระเงินเรียบร้อย ✅')
             loadPayments()
         } catch (err: unknown) {
@@ -107,22 +65,7 @@ export default function AdminPaymentsPage() {
     const handleReject = async (paymentId: string) => {
         setProcessingId(paymentId)
         try {
-            const { error: proofError } = await supabase.from('payment_proofs').update({
-                status: 'rejected',
-                admin_note: rejectNote || undefined,
-                reviewed_at: new Date().toISOString(),
-            }).eq('id', paymentId)
-            if (proofError) throw proofError
-
-            // Also revert subscription to pending/free if needed
-            const payment = payments.find(p => p.id === paymentId)
-            if (payment?.subscription_id) {
-                const { error: subError } = await supabase.from('subscriptions').update({
-                    status: 'cancelled',
-                }).eq('id', payment.subscription_id)
-                if (subError) throw subError
-            }
-
+            await api.put(`/api/admin-site/payments/${paymentId}/reject`, { admin_note: rejectNote || null })
             toast.success('ปฏิเสธการชำระเงินเรียบร้อย')
             setShowRejectModal(null)
             setRejectNote('')
@@ -209,7 +152,7 @@ export default function AdminPaymentsPage() {
                                     <div className="flex-1 min-w-0">
                                         <div className="flex items-center gap-2 flex-wrap">
                                             <p className="text-sm font-bold text-surface-900">
-                                                {(payment.shops as unknown as { name: string })?.name || 'ร้านค้า'}
+                                                {payment.shop_name || 'ร้านค้า'}
                                             </p>
                                             <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${statusColor(payment.status)}`}>
                                                 {statusLabel(payment.status)}

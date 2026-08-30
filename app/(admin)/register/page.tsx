@@ -5,10 +5,12 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { UtensilsCrossed, Mail, Lock, Store, ArrowRight, Eye, EyeOff } from 'lucide-react'
 import { toast } from 'sonner'
-import { supabase } from '@/lib/supabase'
+import { api } from '@/lib/api'
+import { useAuth } from '@/lib/auth-context'
 
 export default function RegisterPage() {
     const router = useRouter()
+    const { signIn } = useAuth()
     const [shopName, setShopName] = useState('')
     const [email, setEmail] = useState('')
     const [password, setPassword] = useState('')
@@ -33,43 +35,31 @@ export default function RegisterPage() {
         setLoading(true)
 
         try {
-            // 1. Sign up user
-            const { data: authData, error: authError } = await supabase.auth.signUp({
-                email,
-                password,
-            })
+            // 1. Register user
+            const authData = await api.post('/api/auth/register', { email, password })
 
-            if (authError) {
-                toast.error(authError.message)
-                setLoading(false)
-                return
-            }
-
-            if (!authData.user) {
-                toast.error('สมัครสมาชิกไม่สำเร็จ กรุณาลองใหม่')
-                setLoading(false)
-                return
-            }
-
-            // 2. Create shop for this user
-            const { error: shopError } = await supabase.from('shops').insert({
-                owner_id: authData.user.id,
-                name: shopName.trim(),
-                description: '',
-                is_open: true,
-                avg_prep_time: 15,
-            })
-
-            if (shopError) {
+            // 2. Create shop (token is set via localStorage for the api helper)
+            localStorage.setItem('token', authData.token)
+            try {
+                await api.post('/api/shops', {
+                    name: shopName.trim(),
+                    description: '',
+                    is_open: true,
+                    avg_prep_time: 15,
+                })
+            } catch (shopError: any) {
                 toast.error('สร้างร้านค้าไม่สำเร็จ: ' + shopError.message)
                 setLoading(false)
                 return
             }
 
+            // 3. Sign in via auth-context (saves user properly)
+            signIn(authData.token, { id: authData.user_id, email, role: authData.role })
+
             toast.success('สมัครสมาชิกสำเร็จ! 🎉')
             router.push('/dashboard')
-        } catch {
-            toast.error('เกิดข้อผิดพลาด กรุณาลองใหม่')
+        } catch (error: any) {
+            toast.error(error.message || 'เกิดข้อผิดพลาด กรุณาลองใหม่')
         } finally {
             setLoading(false)
         }

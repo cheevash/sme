@@ -3,6 +3,8 @@ import { CartItem, MenuItem, SelectedAddon } from './types'
 
 interface CartStore {
     items: CartItem[]
+    tableNumber: string | null
+    setTableNumber: (name: string | null) => void
     addItem: (menuItem: MenuItem, addons?: SelectedAddon[]) => void
     removeItem: (menuItemId: string) => void
     updateQuantity: (menuItemId: string, quantity: number) => void
@@ -14,6 +16,8 @@ interface CartStore {
 
 export const useCartStore = create<CartStore>((set, get) => ({
     items: [],
+    tableNumber: null,
+    setTableNumber: (name) => set({ tableNumber: name }),
 
     addItem: (menuItem: MenuItem, addons?: SelectedAddon[]) => {
         set((state) => {

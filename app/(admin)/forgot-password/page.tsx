@@ -2,41 +2,18 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { UtensilsCrossed, Mail, ArrowRight, ArrowLeft } from 'lucide-react'
-import { toast } from 'sonner'
-import { supabase } from '@/lib/supabase'
+import { UtensilsCrossed, Mail, ArrowRight, ArrowLeft, MessageCircle } from 'lucide-react'
 
 export default function ForgotPasswordPage() {
     const [email, setEmail] = useState('')
-    const [loading, setLoading] = useState(false)
     const [sent, setSent] = useState(false)
 
-    const handleReset = async (e: React.FormEvent) => {
+    const handleReset = (e: React.FormEvent) => {
         e.preventDefault()
-        if (!email.trim()) {
-            toast.error('กรุณาใส่อีเมล')
-            return
-        }
-
-        setLoading(true)
-        try {
-            const { error } = await supabase.auth.resetPasswordForEmail(email, {
-                redirectTo: `${window.location.origin}/login`,
-            })
-
-            if (error) {
-                toast.error(error.message)
-                setLoading(false)
-                return
-            }
-
-            setSent(true)
-            toast.success('ส่งลิงก์รีเซ็ตรหัสผ่านแล้ว')
-        } catch {
-            toast.error('เกิดข้อผิดพลาด กรุณาลองใหม่')
-        } finally {
-            setLoading(false)
-        }
+        if (!email.trim()) return
+        // No email provider is configured yet, so we can't actually deliver a reset link.
+        // Show an honest message instead of a fake "email sent" confirmation.
+        setSent(true)
     }
 
     return (
@@ -48,20 +25,20 @@ export default function ForgotPasswordPage() {
                         <UtensilsCrossed className="w-8 h-8 text-white" />
                     </div>
                     <h1 className="text-2xl font-bold text-white">ลืมรหัสผ่าน</h1>
-                    <p className="text-primary-100 mt-1">ระบุอีเมลเพื่อรีเซ็ตรหัสผ่าน</p>
+                    <p className="text-primary-100 mt-1">ยังไม่รองรับการรีเซ็ตรหัสผ่านอัตโนมัติ</p>
                 </div>
 
                 {sent ? (
                     <div className="bg-white rounded-3xl p-6 shadow-float text-center space-y-4">
-                        <div className="w-16 h-16 bg-emerald-100 rounded-2xl flex items-center justify-center mx-auto">
-                            <Mail className="w-8 h-8 text-emerald-600" />
+                        <div className="w-16 h-16 bg-amber-100 rounded-2xl flex items-center justify-center mx-auto">
+                            <MessageCircle className="w-8 h-8 text-amber-600" />
                         </div>
-                        <h2 className="text-lg font-bold text-surface-900">ส่งอีเมลแล้ว!</h2>
+                        <h2 className="text-lg font-bold text-surface-900">กรุณาติดต่อผู้ดูแลระบบ</h2>
                         <p className="text-sm text-surface-500">
-                            เราได้ส่งลิงก์รีเซ็ตรหัสผ่านไปที่<br />
+                            ระบบยังไม่รองรับการส่งอีเมลรีเซ็ตรหัสผ่านอัตโนมัติ<br />
+                            กรุณาติดต่อผู้ดูแลระบบเพื่อขอรีเซ็ตรหัสผ่านให้บัญชี<br />
                             <span className="font-medium text-surface-700">{email}</span>
                         </p>
-                        <p className="text-xs text-surface-400">กรุณาตรวจสอบในกล่อง inbox หรือ spam</p>
                         <Link href="/login" className="inline-flex items-center gap-1 text-primary-600 font-medium text-sm hover:underline">
                             <ArrowLeft className="w-4 h-4" />
                             กลับหน้าเข้าสู่ระบบ
@@ -69,6 +46,9 @@ export default function ForgotPasswordPage() {
                     </div>
                 ) : (
                     <form onSubmit={handleReset} className="bg-white rounded-3xl p-6 shadow-float space-y-5">
+                        <div className="bg-amber-50 text-amber-700 text-xs rounded-xl p-3">
+                            ตอนนี้ระบบยังไม่มีบริการส่งอีเมลรีเซ็ตรหัสผ่าน กรอกอีเมลไว้เพื่อแจ้งผู้ดูแลระบบ
+                        </div>
                         <div>
                             <label className="text-sm font-medium text-surface-600 mb-1.5 block">อีเมล</label>
                             <div className="relative">
@@ -85,17 +65,10 @@ export default function ForgotPasswordPage() {
 
                         <button
                             type="submit"
-                            disabled={loading}
-                            className="w-full bg-gradient-to-r from-primary-500 to-primary-600 text-white font-semibold py-3.5 rounded-xl hover:from-primary-600 hover:to-primary-700 transition-all duration-300 flex items-center justify-center gap-2 shadow-lg shadow-primary-500/25 disabled:opacity-60"
+                            className="w-full bg-gradient-to-r from-primary-500 to-primary-600 text-white font-semibold py-3.5 rounded-xl hover:from-primary-600 hover:to-primary-700 transition-all duration-300 flex items-center justify-center gap-2 shadow-lg shadow-primary-500/25"
                         >
-                            {loading ? (
-                                <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                            ) : (
-                                <>
-                                    ส่งลิงก์รีเซ็ต
-                                    <ArrowRight className="w-4 h-4" />
-                                </>
-                            )}
+                            ดูวิธีติดต่อผู้ดูแลระบบ
+                            <ArrowRight className="w-4 h-4" />
                         </button>
 
                         <p className="text-sm text-center text-surface-500">

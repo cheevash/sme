@@ -6,7 +6,7 @@ import {
     Clock, CheckCircle, XCircle, ImagePlus, CreditCard, QrCode,
     ChevronDown, Star
 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth-context'
 import { toast } from 'sonner'
 import type { Subscription, PaymentProof } from '@/lib/types'
@@ -32,7 +32,7 @@ const defaultPlans = [
 ]
 
 export default function SubscriptionPage() {
-    const { shop, subscription: currentSub } = useAuth()
+    const { shop, subscription: currentSub, loading: authLoading } = useAuth()
     const [isYearly, setIsYearly] = useState(false)
     const [plans, setPlans] = useState(defaultPlans)
     const [subscription, setSubscription] = useState<Subscription | null>(currentSub)
@@ -57,8 +57,12 @@ export default function SubscriptionPage() {
     }>({})
 
     useEffect(() => {
+        if (!authLoading && !shop?.id) {
+            setLoading(false)
+            return
+        }
         loadData()
-    }, [shop?.id])
+    }, [shop?.id, authLoading])
 
     useEffect(() => {
         setSubscription(currentSub)
@@ -68,14 +72,11 @@ export default function SubscriptionPage() {
         if (!shop?.id) return
 
         try {
-            // Load pricing plans from CMS
-            const { data: pricingData } = await supabase
-                .from('landing_content')
-                .select('content')
-                .eq('id', 'pricing')
-                .maybeSingle()
-            if (pricingData?.content) {
-                const cms = pricingData.content as { plans?: typeof defaultPlans }
+            // Load pricing + platform payment info from CMS
+            const contentData = await api.get('/api/public/landing-content') as { id: string; content: string }[]
+            const pricingRaw = contentData.find((c) => c.id === 'pricing')
+            if (pricingRaw) {
+                const cms = JSON.parse(pricingRaw.content) as { plans?: typeof defaultPlans }
                 if (cms.plans && Array.isArray(cms.plans) && cms.plans.length > 0) {
                     setPlans(cms.plans.map((p, i) => ({
                         ...defaultPlans[i] || defaultPlans[0],
@@ -84,33 +85,17 @@ export default function SubscriptionPage() {
                     })))
                 }
             }
-
-            // Load platform payment info
-            const { data: payData } = await supabase
-                .from('landing_content')
-                .select('content')
-                .eq('id', 'platform_payment')
-                .maybeSingle()
-            if (payData?.content) {
-                setPaymentInfo(payData.content as typeof paymentInfo)
+            const platformPaymentRaw = contentData.find((c) => c.id === 'platform_payment')
+            if (platformPaymentRaw) {
+                setPaymentInfo(JSON.parse(platformPaymentRaw.content) as typeof paymentInfo)
             }
 
             // Load latest subscription
-            const { data: subData } = await supabase
-                .from('subscriptions')
-                .select('*')
-                .eq('shop_id', shop.id)
-                .order('created_at', { ascending: false })
-                .limit(1)
-                .maybeSingle()
+            const subData = await api.get(`/api/subscriptions/shop/${shop.id}`) as Subscription | null
             if (subData) setSubscription(subData)
 
             // Load payment history
-            const { data: paymentData } = await supabase
-                .from('payment_proofs')
-                .select('*')
-                .eq('shop_id', shop.id)
-                .order('created_at', { ascending: false })
+            const paymentData = await api.get(`/api/subscriptions/shop/${shop.id}/payments`) as PaymentProof[]
             if (paymentData) setPayments(paymentData)
         } catch {
             // defaults
@@ -143,50 +128,18 @@ export default function SubscriptionPage() {
         setUploading(true)
 
         try {
-            // Upload slip
-            const ext = slipFile.name.split('.').pop()
-            const fileName = `${shop.id}/${Date.now()}.${ext}`
-            const { error: uploadErr } = await supabase.storage
-                .from('payment-proofs')
-                .upload(fileName, slipFile)
-            if (uploadErr) throw uploadErr
-
-            const { data: urlData } = supabase.storage
-                .from('payment-proofs')
-                .getPublicUrl(fileName)
-
+            const { url } = await api.upload('/api/upload', slipFile)
             const price = isYearly ? selectedPlan.yearlyPrice : selectedPlan.monthlyPrice
 
-            // Create subscription (pending) if not exists for this plan
-            let subId = subscription?.id
-            if (!subscription || subscription.plan !== selectedPlan.key) {
-                const { data: newSub } = await supabase
-                    .from('subscriptions')
-                    .insert({
-                        shop_id: shop.id,
-                        plan: selectedPlan.key,
-                        status: 'pending',
-                        billing_cycle: isYearly ? 'yearly' : 'monthly',
-                    })
-                    .select()
-                    .single()
-                if (newSub) {
-                    subId = newSub.id
-                    setSubscription(newSub)
-                }
-            }
-
-            // Create payment proof
-            await supabase.from('payment_proofs').insert({
+            const result = await api.post('/api/subscriptions/submit-payment', {
                 shop_id: shop.id,
-                subscription_id: subId,
                 plan: selectedPlan.key,
                 billing_cycle: isYearly ? 'yearly' : 'monthly',
                 amount: price,
-                proof_url: urlData.publicUrl,
-                status: 'pending',
-            })
+                proof_url: url,
+            }) as { subscription: Subscription }
 
+            setSubscription(result.subscription)
             toast.success('ส่งหลักฐานการชำระเงินเรียบร้อย! รอการตรวจสอบจากแอดมิน')
             setShowPayment(false)
             loadData()

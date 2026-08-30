@@ -6,7 +6,7 @@ import {
     Phone, MessageCircle, Facebook, CreditCard, Bell, BellOff, Trash2,
     ImagePlus, Building2, Image
 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth-context'
 import { toast } from 'sonner'
 
@@ -21,7 +21,7 @@ const DAYS = [
 ]
 
 export default function SettingsPage() {
-    const { shop } = useAuth()
+    const { shop, loading: authLoading } = useAuth()
     const [shopName, setShopName] = useState('')
     const [description, setDescription] = useState('')
     const [avgPrepTime, setAvgPrepTime] = useState('15')
@@ -57,6 +57,10 @@ export default function SettingsPage() {
     const notifAudioRef = useRef<HTMLAudioElement | null>(null)
 
     useEffect(() => {
+        if (!authLoading && !shop?.id) {
+            setLoading(false)
+            return
+        }
         if (!shop?.id) return
         setShopName(shop.name)
         setDescription(shop.description || '')
@@ -68,9 +72,13 @@ export default function SettingsPage() {
         setLineId(shop.line_id || '')
         setFacebook(shop.facebook || '')
 
-        // Business hours
-        if (shop.business_hours && Object.keys(shop.business_hours).length > 0) {
-            setBusinessHours(shop.business_hours)
+        // Business hours (stored on the backend as a JSON string)
+        const parsedHours = typeof shop.business_hours === 'string'
+            ? (() => { try { return JSON.parse(shop.business_hours as unknown as string) } catch { return null } })()
+            : shop.business_hours
+
+        if (parsedHours && Object.keys(parsedHours).length > 0) {
+            setBusinessHours(parsedHours)
         } else {
             // Default hours
             const defaults: Record<string, { open: string; close: string; closed?: boolean }> = {}
@@ -93,7 +101,7 @@ export default function SettingsPage() {
         setNotifEnabled(localStorage.getItem('sme_notif_enabled') === 'true')
 
         setLoading(false)
-    }, [shop?.id])
+    }, [shop?.id, authLoading])
 
     // Notification handled globally in layout.tsx
 
@@ -131,39 +139,23 @@ export default function SettingsPage() {
     }
 
     const uploadCover = async (file: File): Promise<string | null> => {
-        if (!shop) return null
-        const ext = file.name.split('.').pop()
-        const fileName = `covers/${shop.id}.${ext}`
-
-        const { error } = await supabase.storage
-            .from('menu-images')
-            .upload(fileName, file, { upsert: true })
-
-        if (error) {
-            console.error('Cover upload error:', error)
+        try {
+            const { url } = await api.upload('/api/upload', file)
+            return url
+        } catch (e) {
+            console.error('Cover upload error:', e)
             return null
         }
-
-        const { data } = supabase.storage.from('menu-images').getPublicUrl(fileName)
-        return data.publicUrl
     }
 
     const uploadLogo = async (file: File): Promise<string | null> => {
-        if (!shop) return null
-        const ext = file.name.split('.').pop()
-        const fileName = `logos/${shop.id}.${ext}`
-
-        const { error } = await supabase.storage
-            .from('menu-images')
-            .upload(fileName, file, { upsert: true })
-
-        if (error) {
-            console.error('Upload error:', error)
+        try {
+            const { url } = await api.upload('/api/upload', file)
+            return url
+        } catch (e) {
+            console.error('Upload error:', e)
             return null
         }
-
-        const { data } = supabase.storage.from('menu-images').getPublicUrl(fileName)
-        return data.publicUrl
     }
 
     const updateDayHours = (dayKey: string, field: 'open' | 'close', value: string) => {
@@ -185,16 +177,12 @@ export default function SettingsPage() {
         const newIsOpen = !isOpen
         setIsOpen(newIsOpen)
 
-        const { error } = await supabase
-            .from('shops')
-            .update({ is_open: newIsOpen })
-            .eq('id', shop.id)
-
-        if (error) {
+        try {
+            await api.patch(`/api/shops/${shop.id}/open`, { is_open: newIsOpen })
+            toast.success(newIsOpen ? '🟢 เปิดร้านแล้ว' : '🔴 ปิดร้านแล้ว')
+        } catch {
             toast.error('อัปเดตไม่สำเร็จ')
             setIsOpen(!newIsOpen)
-        } else {
-            toast.success(newIsOpen ? '🟢 เปิดร้านแล้ว' : '🔴 ปิดร้านแล้ว')
         }
     }
 
@@ -202,16 +190,11 @@ export default function SettingsPage() {
         if (!shop) return
         if (!confirm('ต้องการล้างหมายเลขคิวทั้งหมด? ออเดอร์เก่าจะถูกเปลี่ยนเป็นสถานะ "สำเร็จ"')) return
 
-        const { error } = await supabase
-            .from('orders')
-            .update({ status: 'completed' })
-            .eq('shop_id', shop.id)
-            .in('status', ['pending', 'preparing', 'ready'])
-
-        if (error) {
-            toast.error('รีเซ็ตไม่สำเร็จ: ' + error.message)
-        } else {
+        try {
+            await api.put(`/api/orders/shop/${shop.id}/reset-queue`, {})
             toast.success('🗑️ รีเซ็ตคิวสำเร็จ! ออเดอร์ที่ค้างถูกปิดแล้ว')
+        } catch (e: any) {
+            toast.error('รีเซ็ตไม่สำเร็จ: ' + (e?.message || 'เกิดข้อผิดพลาด'))
         }
     }
 
@@ -238,9 +221,8 @@ export default function SettingsPage() {
             else toast.error('อัปโหลดรูปหน้าปกไม่สำเร็จ')
         }
 
-        const { error } = await supabase
-            .from('shops')
-            .update({
+        try {
+            await api.put(`/api/shops/${shop.id}`, {
                 name: shopName.trim(),
                 description: description.trim(),
                 avg_prep_time: Number(avgPrepTime) || 15,
@@ -255,13 +237,10 @@ export default function SettingsPage() {
                 bank_name: bankName.trim() || null,
                 bank_account: bankAccount.trim() || null,
             })
-            .eq('id', shop.id)
-
-        if (error) {
-            toast.error('บันทึกไม่สำเร็จ: ' + error.message)
-        } else {
             toast.success('บันทึกการตั้งค่าแล้ว ✅')
             window.location.reload()
+        } catch (e: any) {
+            toast.error('บันทึกไม่สำเร็จ: ' + (e?.message || 'เกิดข้อผิดพลาด'))
         }
 
         setSaving(false)
